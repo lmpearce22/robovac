@@ -30,6 +30,7 @@ PLATFORMS = [
     Platform.SENSOR,
     Platform.SELECT,
     Platform.SWITCH,
+    Platform.BUTTON,
     Platform.CAMERA,
 ]
 _LOGGER = logging.getLogger(__name__)

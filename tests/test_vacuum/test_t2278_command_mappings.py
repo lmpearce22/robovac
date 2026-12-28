@@ -36,6 +36,11 @@ class TestT2278DpsCodes:
         assert dps_codes["FAN_SPEED"] == "158"
         assert dps_codes["LOCATE"] == "160"
         assert dps_codes["BATTERY_LEVEL"] == "163"
+        assert dps_codes["CLEAN_PARAM"] == "154"
+        assert dps_codes["DO_NOT_DISTURB"] == "157"
+        assert dps_codes["BOOST_IQ"] == "159"
+        assert dps_codes["ERROR_CODE"] == "177"
+        assert dps_codes["WORK_STATUS_V2"] == "173"
 
 
 class TestT2278ModeCommand:
@@ -48,6 +53,7 @@ class TestT2278ModeCommand:
         assert mock_t2278_robovac.getRoboVacCommandValue(RobovacCommand.MODE, "stop") == "AggG"
         assert mock_t2278_robovac.getRoboVacCommandValue(RobovacCommand.MODE, "return") == "AggG"
         assert mock_t2278_robovac.getRoboVacCommandValue(RobovacCommand.MODE, "auto") == "BBoCCAE="
+        assert mock_t2278_robovac.getRoboVacCommandValue(RobovacCommand.MODE, "spot") == "BggDMgIIAQ=="
         assert mock_t2278_robovac.getRoboVacCommandValue(RobovacCommand.MODE, "nosweep") == "AggO"
 
     def test_mode_unknown_returns_as_is(self, mock_t2278_robovac: RoboVac) -> None:
@@ -135,6 +141,11 @@ class TestT2278CommandCodes:
         assert commands[RobovacCommand.FAN_SPEED]["code"] == 158
         assert commands[RobovacCommand.LOCATE]["code"] == 160
         assert commands[RobovacCommand.BATTERY]["code"] == 163
+        assert commands[RobovacCommand.CLEAN_PARAM]["code"] == 154
+        assert commands[RobovacCommand.DO_NOT_DISTURB]["code"] == 157
+        assert commands[RobovacCommand.BOOST_IQ]["code"] == 159
+        assert commands[RobovacCommand.CONSUMABLES]["code"] == 168
+        assert commands[RobovacCommand.LAST_CLEAN]["code"] == 179
 
 
 class TestT2278ActivityMapping:
@@ -178,3 +189,18 @@ class TestT2278ActivityMapping:
         mapping = mock_t2278_robovac.model_details.activity_mapping
         assert mapping["Sleeping"] == VacuumActivity.IDLE
         assert mapping["Standby"] == VacuumActivity.IDLE
+
+
+def test_t2278_boost_iq_uses_dps_159(mock_t2278_robovac: RoboVac) -> None:
+    """L60 Hybrid BoostIQ lives on DPS 159, not the legacy DPS 118 default."""
+    assert mock_t2278_robovac.getDpsCodes()["BOOST_IQ"] == "159"
+    assert mock_t2278_robovac.getDpsCodes()["DO_NOT_DISTURB"] == "157"
+
+
+def test_t2278_station_payloads() -> None:
+    """SES station commands use the captured DPS 173 protobuf payloads."""
+    from custom_components.robovac.vacuums.T2278 import T2278
+
+    assert T2278.station_commands["empty_dust"]["payload"] == "BBICGAE="
+    assert T2278.station_commands["cut_hair"]["payload"] == "BBICMAE="
+    assert T2278.station_commands["empty_dust"]["code"] == 173

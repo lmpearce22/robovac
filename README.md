@@ -19,6 +19,20 @@ See the [installation guide](https://damacus.github.io/robovac) for full instruc
 
 See the [troubleshooting guide](https://damacus.github.io/robovac) for debugging instructions.
 
+## L60 Hybrid SES (T2278)
+
+This fork exposes local cleaning and mode controls for the Eufy L60 Hybrid SES (`T2278`):
+
+- Clean type, mop water level, fan speed, and edge mopping
+- BoostIQ and Do Not Disturb
+- Room cleaning from the Room select or Home Assistant clean-area segments
+- Self-Empty Station buttons for **Empty dust bin** and **Cut hair**
+- Status, last-clean, consumable, firmware, and Wi-Fi sensors
+
+Room cleaning needs the map ID and room IDs from the vacuum. In **Settings → Devices & services → Eufy Robovac → Configure**, set **Room segment map ID** (usually `1`) and **Room segments** as comma-separated `id:name` pairs, for example `1:Kitchen,2:Living Room`. Those rooms then appear in the Room select and as native clean-area segments.
+
+Scheduling and other app-only settings can stay in the Eufy app. All control remains local over Tuya.
+
 ## Model Validation
 
 Validate if your RoboVac model is supported:

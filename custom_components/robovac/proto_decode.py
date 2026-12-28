@@ -255,13 +255,16 @@ def decode_t2320_room_meta(raw_b64: str) -> dict[str, Any]:
     }
 
 
-def build_t2320_room_clean_mode(
+def build_select_rooms_clean_mode(
     room_ids: list[int],
     *,
     map_id: int,
     clean_times: int = 1,
 ) -> str:
-    """Build a DPS 152 ModeCtrlRequest for T2320 selected-room cleaning."""
+    """Build a DPS 152 ModeCtrlRequest for selected-room cleaning.
+
+    SelectRoomsClean uses 1-based room order and includes map_id (field 3).
+    """
     if not room_ids:
         raise ValueError("room_ids must not be empty")
     if map_id <= 0:
@@ -279,6 +282,119 @@ def build_t2320_room_clean_mode(
     # ModeCtrlRequest: method=1 START_SELECT_ROOMS_CLEAN, oneof field 4 payload.
     request = _field_varint(1, 1) + _field_bytes(4, select_rooms)
     return _with_varint_length_prefix(request)
+
+
+def build_t2320_room_clean_mode(
+    room_ids: list[int],
+    *,
+    map_id: int,
+    clean_times: int = 1,
+) -> str:
+    """Build a DPS 152 ModeCtrlRequest for T2320 selected-room cleaning."""
+    return build_select_rooms_clean_mode(
+        room_ids, map_id=map_id, clean_times=clean_times
+    )
+
+
+def _switch_enabled(raw: Any) -> bool:
+    """Return True when a protobuf Switch/Active wrapper is enabled."""
+    if raw is None:
+        return False
+    if isinstance(raw, int):
+        return raw != 0
+    if isinstance(raw, bytes):
+        if not raw:
+            return False
+        value = _as_varint(_parse_proto(raw).get(1))
+        return bool(value)
+    return False
+
+
+def _time_point(raw: Any) -> tuple[int, int]:
+    """Decode an Undisturbed TimePoint into (hour, minute)."""
+    if not isinstance(raw, bytes):
+        return 0, 0
+    fields = _parse_proto(raw)
+    hour = _as_varint(fields.get(1)) or 0
+    minute = _as_varint(fields.get(2)) or 0
+    return hour, minute
+
+
+def decode_undisturbed(raw_b64: str) -> dict[str, Any]:
+    """Decode DPS 157 UndisturbedResponse / UndisturbedRequest.
+
+    Response shape: field 1 active, field 2 undisturbed window.
+    Request shape: field 1 undisturbed window.
+    """
+    result: dict[str, Any] = {
+        "enabled": False,
+        "begin_hour": 22,
+        "begin_minute": 0,
+        "end_hour": 7,
+        "end_minute": 0,
+    }
+    if not raw_b64:
+        return result
+    try:
+        fields = _parse_proto(_strip_length_prefix(raw_b64))
+    except Exception:
+        return result
+
+    window_raw = fields.get(2)
+    if not isinstance(window_raw, bytes):
+        candidate = fields.get(1)
+        candidate_fields = (
+            _parse_proto(candidate) if isinstance(candidate, bytes) else {}
+        )
+        if isinstance(candidate, bytes) and (
+            1 in candidate_fields or 2 in candidate_fields or 3 in candidate_fields
+        ):
+            window_raw = candidate
+        else:
+            result["enabled"] = _switch_enabled(fields.get(1))
+            return result
+
+    window = _parse_proto(window_raw) if isinstance(window_raw, bytes) else {}
+    result["enabled"] = _switch_enabled(window.get(1))
+    begin_hour, begin_minute = _time_point(window.get(2))
+    end_hour, end_minute = _time_point(window.get(3))
+    if window.get(2) is not None:
+        result["begin_hour"] = begin_hour
+        result["begin_minute"] = begin_minute
+    if window.get(3) is not None:
+        result["end_hour"] = end_hour
+        result["end_minute"] = end_minute
+    return result
+
+
+def encode_undisturbed_request(
+    *,
+    enabled: bool,
+    begin_hour: int = 22,
+    begin_minute: int = 0,
+    end_hour: int = 7,
+    end_minute: int = 0,
+) -> str:
+    """Encode DPS 157 UndisturbedRequest, preserving the quiet-hours window."""
+    switch = _field_bytes(1, _field_varint(1, 1) if enabled else b"")
+    begin = _field_varint(1, int(begin_hour))
+    if begin_minute:
+        begin += _field_varint(2, int(begin_minute))
+    end = _field_varint(1, int(end_hour))
+    if end_minute:
+        end += _field_varint(2, int(end_minute))
+    undisturbed = switch + _field_bytes(2, begin) + _field_bytes(3, end)
+    return _with_varint_length_prefix(_field_bytes(1, undisturbed))
+
+
+def encode_station_manual_cmd(field: int, *, enabled: bool = True) -> str:
+    """Encode DPS 173 StationRequest.manual_cmd for a station action field."""
+    payload = _field_bytes(2, _field_varint(int(field), 1 if enabled else 0))
+    return _with_varint_length_prefix(payload)
+
+
+STATION_EMPTY_DUST_PAYLOAD = encode_station_manual_cmd(3)
+STATION_CUT_HAIR_PAYLOAD = encode_station_manual_cmd(6)
 
 
 def patch_clean_param_dps154(

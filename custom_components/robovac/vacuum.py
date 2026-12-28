@@ -66,9 +66,12 @@ from .const import (
 from .errors import getErrorMessage
 from .eufywebapi import EufyLogon
 from .proto_decode import (
+    build_select_rooms_clean_mode,
     build_t2320_room_clean_mode,
     decode_clean_param_response,
     decode_t2320_room_meta,
+    decode_undisturbed,
+    encode_undisturbed_request,
     merge_clean_param_layers,
     patch_clean_param_dps154,
 )
@@ -431,8 +434,53 @@ class RoboVacEntity(StateVacuumEntity):
         if value is True:
             return True
         if isinstance(value, str):
-            return value == "True" or value.lower() == "true"
+            if value == "True" or value.lower() == "true":
+                return True
+            if self._uses_protobuf_dnd() and value not in ("False", "false", ""):
+                return bool(decode_undisturbed(value).get("enabled"))
         return False
+
+    def _uses_protobuf_dnd(self) -> bool:
+        """Return True when Do Not Disturb is a DPS 157 protobuf payload."""
+        if self.vacuum is None:
+            return False
+        return getattr(self.vacuum.model_details, "dnd_encoding", "") == "protobuf"
+
+    def _human_do_not_disturb(self, raw: Any) -> str | None:
+        """Normalize a Do Not Disturb DPS value to a boolean-like string."""
+        if raw is None:
+            return None
+        if self._uses_protobuf_dnd() and isinstance(raw, str) and raw not in (
+            "True",
+            "False",
+            "true",
+            "false",
+        ):
+            return "True" if decode_undisturbed(raw).get("enabled") else "False"
+        return str(raw)
+
+    def _dnd_write_value(self, enabled: bool) -> Any:
+        """Return the DPS value used to enable or disable Do Not Disturb."""
+        if not self._uses_protobuf_dnd():
+            return enabled
+        current = None
+        if self.tuyastatus is not None:
+            current = self.tuyastatus.get(self.get_dps_code("DO_NOT_DISTURB"))
+        window = decode_undisturbed(current) if isinstance(current, str) else {}
+        return encode_undisturbed_request(
+            enabled=enabled,
+            begin_hour=int(window.get("begin_hour", 22)),
+            begin_minute=int(window.get("begin_minute", 0)),
+            end_hour=int(window.get("end_hour", 7)),
+            end_minute=int(window.get("end_minute", 0)),
+        )
+
+    def _station_commands(self) -> dict[str, Any]:
+        """Return model-specific SES station commands, if any."""
+        if self.vacuum is None:
+            return {}
+        commands = getattr(self.vacuum.model_details, "station_commands", None)
+        return commands if isinstance(commands, dict) else {}
 
     def _supports_command_value(self, command: RobovacCommand, value: str) -> bool:
         """Return whether the current model supports a command value."""
@@ -496,34 +544,34 @@ class RoboVacEntity(StateVacuumEntity):
         return cls._encode_varint((field_num << 3) | 2) + cls._encode_varint(len(data)) + data
 
     @classmethod
-    def _build_protobuf_room_clean(cls, room_ids: list[int], clean_times: int = 1) -> str:
+    def _build_protobuf_room_clean(
+        cls,
+        room_ids: list[int],
+        clean_times: int = 1,
+        map_id: int = 1,
+    ) -> str:
         """Build a ModeCtrlRequest protobuf to start room cleaning.
 
         The schema comes from the eufy-clean project's control.proto.
         Field 1 selects the method (1 = START_SELECT_ROOMS_CLEAN) and
-        field 4 carries the SelectRoomsClean payload with room IDs.
-        The result is length-prefixed and base64-encoded, matching the
-        convention used by all DPS 152 values on protobuf models.
+        field 4 carries the SelectRoomsClean payload with 1-based room
+        order and map_id. The result is length-prefixed and base64-encoded,
+        matching the convention used by all DPS 152 values on protobuf models.
 
         Args:
             room_ids: List of room IDs to clean.
             clean_times: Number of cleaning passes (default 1).
+            map_id: Map identifier required by SelectRoomsClean (default 1).
 
         Returns:
             Base64-encoded command string ready to send on DPS 152.
         """
-        rooms_data = b""
-        for order, rid in enumerate(room_ids):
-            room_msg = cls._pb_field_varint(1, rid) + cls._pb_field_varint(2, order)
-            rooms_data += cls._pb_field_bytes(1, room_msg)
-
-        select_rooms = rooms_data + cls._pb_field_varint(2, clean_times)
-
-        mode_ctrl = cls._pb_field_varint(1, 1)       # START_SELECT_ROOMS_CLEAN
-        mode_ctrl += cls._pb_field_bytes(4, select_rooms)
-
-        msg = cls._encode_varint(len(mode_ctrl)) + mode_ctrl
-        return base64.b64encode(msg).decode("utf8")
+        normalized_ids = [int(room_id) for room_id in room_ids]
+        return build_select_rooms_clean_mode(
+            normalized_ids,
+            map_id=int(map_id),
+            clean_times=max(1, int(clean_times)),
+        )
 
     @property
     def activity(self) -> VacuumActivity | None:
@@ -1247,7 +1295,7 @@ class RoboVacEntity(StateVacuumEntity):
         self._attr_auto_return = str(auto_return) if auto_return is not None else None
 
         do_not_disturb = self.tuyastatus.get(self.get_dps_code("DO_NOT_DISTURB"))
-        self._attr_do_not_disturb = str(do_not_disturb) if do_not_disturb is not None else None
+        self._attr_do_not_disturb = self._human_do_not_disturb(do_not_disturb)
 
         boost_iq = self.tuyastatus.get(self.get_dps_code("BOOST_IQ"))
         self._attr_boost_iq = str(boost_iq) if boost_iq is not None else None
@@ -1827,9 +1875,13 @@ class RoboVacEntity(StateVacuumEntity):
         elif command == "doNotDisturb":
             # Toggle the do not disturb setting
             new_value = not self._is_value_true(self.do_not_disturb)
+            dps_value = self._dnd_write_value(new_value)
             await self.vacuum.async_set({
-                self.get_dps_code("DO_NOT_DISTURB"): new_value
+                self.get_dps_code("DO_NOT_DISTURB"): dps_value
             })
+            if self.tuyastatus is not None:
+                self.tuyastatus[self.get_dps_code("DO_NOT_DISTURB")] = dps_value
+                self._attr_do_not_disturb = "True" if new_value else "False"
         elif command == "boostIQ":
             if not self.robovac_supported or not (
                 self.robovac_supported & RoboVacEntityFeature.BOOST_IQ
@@ -1916,8 +1968,17 @@ class RoboVacEntity(StateVacuumEntity):
             # ModeCtrlRequest on the MODE DPS code. Legacy models use a
             # JSON payload on DPS 124 followed by a start command on DPS 2.
             if auto_val not in ("auto", "Auto") and mode_dps != TuyaCodes.ROOM_CLEAN:
-                proto_cmd = self._build_protobuf_room_clean(room_ids, count)
-                _LOGGER.debug("roomClean protobuf: room_ids=%s", room_ids)
+                if map_id is None:
+                    map_id = self._attr_room_map_id
+                if map_id is None:
+                    map_id = self._room_segment_map.map_id
+                proto_cmd = self._build_protobuf_room_clean(room_ids, count, map_id)
+                _LOGGER.debug(
+                    "roomClean protobuf: room_ids=%s map_id=%s payload=%s",
+                    room_ids,
+                    map_id,
+                    proto_cmd,
+                )
                 await self.vacuum.async_set({mode_dps: proto_cmd})
             else:
                 clean_request = {"roomIds": room_ids, "cleanTimes": count}
@@ -1937,6 +1998,40 @@ class RoboVacEntity(StateVacuumEntity):
                 if self.model_code != "T2193":
                     await asyncio.sleep(1)
                     await self.vacuum.async_set({TuyaCodes.START_PAUSE: True})
+        elif command in (
+            "emptyDustBin",
+            "empty_dust_bin",
+            "go_collect_dust",
+            "cutHair",
+            "cut_hair",
+            "go_cut_hair",
+        ):
+            station_commands = self._station_commands()
+            key = (
+                "empty_dust"
+                if command in ("emptyDustBin", "empty_dust_bin", "go_collect_dust")
+                else "cut_hair"
+            )
+            spec = station_commands.get(key)
+            if not isinstance(spec, dict):
+                raise HomeAssistantError(
+                    f"{self.model_code} does not support station command {command}"
+                )
+            await self.vacuum.async_set({str(spec["code"]): spec["payload"]})
+        elif str(command) == "173" and self._station_commands():
+            payload_value: Any = None
+            if isinstance(params, dict):
+                payload_value = params.get("value", params.get("payload"))
+            elif isinstance(params, list):
+                for item in params:
+                    if isinstance(item, dict) and (
+                        "value" in item or "payload" in item
+                    ):
+                        payload_value = item.get("value", item.get("payload"))
+                        break
+            if not payload_value:
+                raise HomeAssistantError("Station command 173 requires a payload value")
+            await self.vacuum.async_set({"173": payload_value})
 
     async def async_will_remove_from_hass(self) -> None:
         """Handle removal from Home Assistant."""
