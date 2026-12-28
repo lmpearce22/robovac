@@ -1034,3 +1034,44 @@ def test_build_t2320_room_clean_mode_payload() -> None:
     assert build_t2320_room_clean_mode([3, 8], map_id=11, clean_times=2) == (
         "FAgBIhAKBAgDEAEKBAgIEAIQAhgL"
     )
+
+
+def test_build_select_rooms_clean_mode_uses_one_based_order_and_map_id() -> None:
+    """L60/T2278 room cleaning requires 1-based order and map_id."""
+    from custom_components.robovac.proto_decode import build_select_rooms_clean_mode
+    from custom_components.robovac.vacuum import RoboVacEntity
+
+    payload = build_select_rooms_clean_mode([2], map_id=1)
+    assert payload == "DggBIgoKBAgCEAEQARgB"
+    assert RoboVacEntity._build_protobuf_room_clean([2], 1, 1) == payload
+    # The previous encoder started order at 0 and omitted map_id.
+    assert payload != "DAgBIggKBAgCEAAQAQ=="
+
+
+def test_undisturbed_request_round_trip() -> None:
+    """DPS 157 DND protobuf encodes and decodes the enable switch."""
+    from custom_components.robovac.proto_decode import (
+        decode_undisturbed,
+        encode_undisturbed_request,
+    )
+
+    enabled = encode_undisturbed_request(enabled=True, begin_hour=22, end_hour=7)
+    disabled = encode_undisturbed_request(enabled=False, begin_hour=22, end_hour=7)
+    assert decode_undisturbed(enabled)["enabled"] is True
+    assert decode_undisturbed(disabled)["enabled"] is False
+    assert decode_undisturbed(enabled)["begin_hour"] == 22
+    assert decode_undisturbed(enabled)["end_hour"] == 7
+
+
+def test_station_manual_payloads() -> None:
+    """SES station payloads match go_collect_dust and go_cut_hair."""
+    from custom_components.robovac.proto_decode import (
+        STATION_CUT_HAIR_PAYLOAD,
+        STATION_EMPTY_DUST_PAYLOAD,
+        encode_station_manual_cmd,
+    )
+
+    assert encode_station_manual_cmd(3) == "BBICGAE="
+    assert encode_station_manual_cmd(6) == "BBICMAE="
+    assert STATION_EMPTY_DUST_PAYLOAD == "BBICGAE="
+    assert STATION_CUT_HAIR_PAYLOAD == "BBICMAE="

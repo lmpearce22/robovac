@@ -15,6 +15,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 
+from custom_components.robovac.button import async_setup_entry as async_setup_button_entry
 from custom_components.robovac.const import CONF_VACS
 from custom_components.robovac.select import async_setup_entry as async_setup_select_entry
 from custom_components.robovac.sensor import async_setup_entry as async_setup_sensor_entry
@@ -64,6 +65,9 @@ async def test_other_clean_param_models_do_not_get_t2320_config_entities() -> No
 
     assert select_entities == []
     assert switch_entities == []
+    button_entities = []
+    await async_setup_button_entry(None, entry, button_entities.extend)
+    assert button_entities == []
 
 
 @pytest.mark.asyncio

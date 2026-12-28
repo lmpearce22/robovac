@@ -13,6 +13,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_call_later
 
 from .const import CONF_VACS, DOMAIN
+from .proto_decode import decode_undisturbed, encode_undisturbed_request
 from .vacuums import ROBOVAC_MODELS, resolve_model_code
 from .vacuums.base import RobovacCommand
 
@@ -49,17 +50,22 @@ async def async_setup_entry(
         commands = getattr(model_class, "commands", {})
         if expose_config and RobovacCommand.CLEAN_PARAM in commands:
             entities.append(RobovacEdgeHuggingMopSwitch(item))
-        if expose_dps and RobovacCommand.DO_NOT_DISTURB in commands:
-            entities.append(
-                RobovacBooleanDpsSwitch(
-                    item,
-                    str(commands[RobovacCommand.DO_NOT_DISTURB]["code"]),
-                    "do_not_disturb",
-                    "Do not disturb",
-                    "mdi:minus-circle-off-outline",
+        expose_setting_switches = expose_dps or expose_config
+        if expose_setting_switches and RobovacCommand.DO_NOT_DISTURB in commands:
+            dnd_code = str(commands[RobovacCommand.DO_NOT_DISTURB]["code"])
+            if getattr(model_class, "dnd_encoding", "") == "protobuf":
+                entities.append(RobovacProtobufDndSwitch(item, dnd_code))
+            else:
+                entities.append(
+                    RobovacBooleanDpsSwitch(
+                        item,
+                        dnd_code,
+                        "do_not_disturb",
+                        "Do not disturb",
+                        "mdi:minus-circle-off-outline",
+                    )
                 )
-            )
-        if expose_dps and RobovacCommand.BOOST_IQ in commands:
+        if expose_setting_switches and RobovacCommand.BOOST_IQ in commands:
             entities.append(
                 RobovacBooleanDpsSwitch(
                     item,
@@ -126,6 +132,81 @@ class RobovacEdgeHuggingMopSwitch(SwitchEntity):
 
     async def _delayed_refresh_after_write(self, _: Any) -> None:
         """Refresh again after the device has had time to echo patched DPS 154."""
+        await self.async_update()
+        self.async_write_ha_state()
+
+    def _vacuum(self) -> RoboVacEntity | None:
+        try:
+            return cast(
+                "RoboVacEntity | None",
+                self.hass.data[DOMAIN][CONF_VACS].get(self.robovac_id),
+            )
+        except KeyError:
+            return None
+
+
+class RobovacProtobufDndSwitch(SwitchEntity):
+    """Do Not Disturb switch backed by the L60 DPS 157 protobuf payload."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = True
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:minus-circle-off-outline"
+
+    def __init__(self, item: dict, dps_code: str) -> None:
+        self.robovac_id = item[CONF_ID]
+        self._dps_code = dps_code
+        self._attr_unique_id = f"{item[CONF_ID]}_do_not_disturb"
+        self._attr_name = "Do not disturb"
+        self._attr_device_info = _device_info(item)
+
+    @property
+    def is_on(self) -> bool | None:
+        return self._attr_is_on
+
+    async def async_update(self) -> None:
+        vacuum_entity = self._vacuum()
+        if not (vacuum_entity and vacuum_entity.vacuum is not None):
+            self._attr_available = False
+            return
+        raw = (vacuum_entity.tuyastatus or {}).get(self._dps_code)
+        if raw is None:
+            self._attr_available = False
+            return
+        if isinstance(raw, bool):
+            self._attr_is_on = raw
+        else:
+            self._attr_is_on = bool(decode_undisturbed(str(raw)).get("enabled"))
+        self._attr_available = True
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._async_set_state(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._async_set_state(False)
+
+    async def _async_set_state(self, state: bool) -> None:
+        vacuum_entity = self._vacuum()
+        if not (vacuum_entity and vacuum_entity.vacuum is not None):
+            return
+        raw = (vacuum_entity.tuyastatus or {}).get(self._dps_code)
+        window = decode_undisturbed(str(raw)) if raw else {}
+        payload = encode_undisturbed_request(
+            enabled=state,
+            begin_hour=int(window.get("begin_hour", 22)),
+            begin_minute=int(window.get("begin_minute", 0)),
+            end_hour=int(window.get("end_hour", 7)),
+            end_minute=int(window.get("end_minute", 0)),
+        )
+        await vacuum_entity.vacuum.async_set({self._dps_code: payload})
+        if vacuum_entity.tuyastatus is not None:
+            vacuum_entity.tuyastatus[self._dps_code] = payload
+        self._attr_is_on = state
+        self._attr_available = True
+        self.async_write_ha_state()
+        async_call_later(self.hass, 2, self._delayed_refresh_after_write)
+
+    async def _delayed_refresh_after_write(self, _: Any) -> None:
         await self.async_update()
         self.async_write_ha_state()
 
